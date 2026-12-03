@@ -10,6 +10,7 @@ import {googleMode} from '../lib/google/mode';
 import {resetConnections} from '../lib/kv';
 import {ensureGcalPlugin} from '../lib/plugin';
 import {createTeammate, pluginDisplayName, setClockDisplay} from '../lib/users';
+import {saveClockDisplay} from '../pages/clock_display_settings';
 import {CreateEventModal} from '../pages/create_event_modal';
 import {GcalBotDM} from '../pages/gcal_bot_dm';
 
@@ -132,6 +133,144 @@ test('lists start and end times in the clock display the user picked', {tag: '@g
     // * Verify the start and end times show in the 24-hour clock
     await expect(modal.startTimeInput).toHaveText('14:00');
     await expect(modal.endTimeInput).toHaveText('14:30');
+});
+
+// From QA-AI plan 97ea772773f601a6dbe930a7eea1d37ced132223, case 10
+/**
+ * @objective Verify that saving a new Clock Display in Settings relabels the create-event time pickers without a page reload, both to the 24-hour clock and back to the 12-hour clock
+ *
+ * @precondition
+ * The user's Google connection is seeded directly into the plugin KV store, and the user has no saved Clock Display preference
+ */
+test('relabels the time pickers when the user saves a new Clock Display in Settings, without a reload', {tag: '@google_calendar'}, async ({pw}) => {
+    const {owner} = requireGoogle('owner');
+
+    // # Seed a connected user on the default 12-hour clock and log in
+    const {adminClient, user, team} = await pw.initSetup();
+    await ensureGcalPlugin(adminClient);
+    await seedConnectedGoogleUser(user, owner);
+    const {channelsPage} = await pw.testBrowser.login(user);
+    await channelsPage.goto(team.name);
+    await channelsPage.toBeVisible();
+    const modal = new CreateEventModal(channelsPage);
+    const date = dateIn(calendarTimeZone, 1);
+
+    // # Mark the page, so a reload would clear the mark
+    await channelsPage.page.evaluate(() => {
+        (window as any).gcalNotReloaded = true;
+    });
+
+    // # Choose the 24-hour clock in Settings > Display > Clock Display
+    await saveClockDisplay(channelsPage, '24-hour');
+
+    // # Open the dialog for tomorrow and open the start time list
+    await modal.openFromCommand();
+    await modal.chooseDate(date);
+    await modal.startTimeInput.click();
+
+    // * Verify the options are 24-hour
+    await expect(modal.timeOption('00:00')).toBeAttached();
+    await expect(modal.timeOption('23:30')).toBeAttached();
+    await expect(modal.timeOption('4:00 PM')).toHaveCount(0);
+
+    // # Choose 16:00
+    await modal.timeOption('16:00').click();
+
+    // * Verify the start and end times show in the 24-hour clock
+    await expect(modal.startTimeInput).toHaveText('16:00');
+    await expect(modal.endTimeInput).toHaveText('16:30');
+
+    // # Close the dialog and choose the 12-hour clock in Settings
+    await channelsPage.page.keyboard.press('Escape');
+    await expect(modal.container).toBeHidden();
+    await saveClockDisplay(channelsPage, '12-hour');
+
+    // # Open the dialog for tomorrow and open the start time list
+    await modal.openFromCommand();
+    await modal.chooseDate(date);
+    await modal.startTimeInput.click();
+
+    // * Verify the options are 12-hour again
+    await expect(modal.timeOption('12:00 AM')).toBeAttached();
+    await expect(modal.timeOption('11:30 PM')).toBeAttached();
+    await expect(modal.timeOption('16:00')).toHaveCount(0);
+
+    // * Verify the page was not reloaded
+    expect(await channelsPage.page.evaluate(() => (window as any).gcalNotReloaded)).toBe(true);
+});
+
+// From QA-AI plan 97ea772773f601a6dbe930a7eea1d37ced132223, case 11 (first switch), with case 8's check of the created event
+/**
+ * @objective Verify that a Clock Display change arriving while the create-event dialog is open relabels the chosen times without losing them, and that the event is created at the chosen time
+ *
+ * @precondition
+ * The user's Google connection is seeded directly into the plugin KV store. The Clock Display change is saved through the API, as from another session, and reaches the open page over the websocket
+ */
+test('keeps the chosen times when Clock Display changes while the dialog is open, and creates the event at them', {tag: '@google_calendar'}, async ({pw}) => {
+    const {owner} = requireGoogle('owner');
+
+    // # Seed a connected user on the default 12-hour clock, open the dialog and fill in an event for tomorrow
+    const {adminClient, user, userClient, team} = await pw.initSetup();
+    await ensureGcalPlugin(adminClient);
+    await seedConnectedGoogleUser(user, owner);
+    const {channelsPage} = await pw.testBrowser.login(user);
+    await channelsPage.goto(team.name);
+    await channelsPage.toBeVisible();
+    const modal = new CreateEventModal(channelsPage);
+    await modal.openFromCommand();
+    const summary = eventSummary(runId, 'Clock change');
+    const date = dateIn(calendarTimeZone, 1);
+    await modal.subjectInput.fill(summary);
+    await modal.chooseDate(date);
+
+    // # Open the start time list
+    await modal.startTimeInput.click();
+
+    // * Verify it offers 2:00 PM in the 12-hour clock
+    await expect(modal.timeOption('2:00 PM')).toBeVisible();
+
+    // # Choose 2:00 PM
+    await modal.timeOption('2:00 PM').click();
+
+    // * Verify the end time defaults to 2:30 PM
+    await expect(modal.startTimeInput).toHaveText('2:00 PM');
+    await expect(modal.endTimeInput).toHaveText('2:30 PM');
+
+    // # Switch the user to the 24-hour clock from another session, leaving the dialog open
+    await setClockDisplay(userClient, user.id, true);
+
+    // * Verify the open dialog shows the same times in the 24-hour clock and Create stays enabled
+    await expect(modal.startTimeInput).toHaveText('14:00');
+    await expect(modal.endTimeInput).toHaveText('14:30');
+    await expect(modal.createButton).toBeEnabled();
+
+    // # Open the start time list
+    await modal.startTimeInput.click();
+
+    // * Verify the list is 24-hour with 14:00 still selected
+    await expect(modal.timeOption('14:00')).toHaveAttribute('aria-selected', 'true');
+    await expect(modal.timeOption('2:00 PM')).toHaveCount(0);
+
+    // # Close the list and create the event
+    await channelsPage.page.keyboard.press('Escape');
+    await expect(modal.startTimeInput).toHaveAttribute('aria-expanded', 'false');
+    await modal.createButton.click();
+
+    // * Verify the dialog closes without an error
+    await expect(modal.container).toBeHidden();
+
+    // * Verify the event is on the calendar from 14:00 to 14:30 on the chosen date
+    const created = await waitForEvent(owner, summary);
+    expect(created.start.dateTime).toMatch(new RegExp(`^${date}T14:00:00`));
+    expect(created.end.dateTime).toMatch(new RegExp(`^${date}T14:30:00`));
+
+    // * Verify the plugin sent Google the chosen times in the calendar's time zone
+    if (googleMode() === 'fake') {
+        const inserts = (await fakeGoogle.requests()).filter((r) => r.methodId === 'calendar.events.insert');
+        expect(inserts).toHaveLength(1);
+        expect(inserts[0].body.start).toEqual({dateTime: expect.stringMatching(new RegExp(`^${date}T14:00:00`)), timeZone: calendarTimeZone});
+        expect(inserts[0].body.end).toEqual({dateTime: expect.stringMatching(new RegExp(`^${date}T14:30:00`)), timeZone: calendarTimeZone});
+    }
 });
 
 /**
