@@ -33,7 +33,9 @@ export class GcalCommand {
     /** Sends `/gcal <args>` without waiting for the server, for commands the webapp handles itself. */
     async send(...args: string[]) {
         await this.postCreate.input.fill([GcalCommand.trigger, ...args].join(' '));
-        await this.postCreate.sendMessage();
+
+        // playwright-lib's sendMessage reads the composer with inputValue(), which fails on the rich-text editor in newer servers.
+        await this.postCreate.sendMessageButton.click();
     }
 
     /** The last post in the current channel containing `text` (ephemeral replies included). */
