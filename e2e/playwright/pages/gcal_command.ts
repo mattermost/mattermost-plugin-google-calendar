@@ -27,7 +27,15 @@ export class GcalCommand {
         const page = this.channelsPage.page;
         const executed = page.waitForResponse((r) => r.url().includes('/api/v4/commands/execute') && r.request().method() === 'POST');
         await this.send(...args);
-        return executed;
+        const response = await executed;
+
+        // The webapp clears the composer and deletes the channel's draft only after the command returns.
+        // Wait for that, or navigating right away (e.g. reopening the same channel) can restore the
+        // command as a draft, with its autocomplete list covering the posts.
+        if (response.ok()) {
+            await expect.poll(() => this.postCreate.input.evaluate((e: Element) => (e instanceof HTMLTextAreaElement ? e.value : e.textContent))).toBe('');
+        }
+        return response;
     }
 
     /** Sends `/gcal <args>` without waiting for the server, for commands the webapp handles itself. */
