@@ -2,7 +2,7 @@
 // See LICENSE.txt for license information.
 
 import type {ChannelsPage} from '@mattermost/playwright-lib';
-import type {Locator, Response} from '@playwright/test';
+import {expect, type Locator, type Response} from '@playwright/test';
 
 /**
  * The `/gcal` slash command and the replies the plugin posts for it. Replies come from the
@@ -27,12 +27,26 @@ export class GcalCommand {
         const page = this.channelsPage.page;
         const executed = page.waitForResponse((r) => r.url().includes('/api/v4/commands/execute') && r.request().method() === 'POST');
         await this.send(...args);
-        return executed;
+        const response = await executed;
+
+        // The webapp clears the composer and deletes the channel's draft only after the command returns.
+        // Wait for that, or navigating right away (e.g. reopening the same channel) can restore the
+        // command as a draft, with its autocomplete list covering the posts.
+        if (response.ok()) {
+            await expect(this.postCreate.input).toBeEmpty();
+        }
+        return response;
     }
 
     /** Sends `/gcal <args>` without waiting for the server, for commands the webapp handles itself. */
     async send(...args: string[]) {
         await this.postCreate.input.fill([GcalCommand.trigger, ...args].join(' '));
+
+        // A failed command leaves "Unable to execute command." under the composer until the message is edited.
+        // The rich-text editor in newer servers reports edits after a short debounce, and a send before that
+        // submits the old message, which is skipped while the error is still set. The error clearing shows
+        // the edit has been reported.
+        await expect(this.commandFailed).toBeHidden();
 
         // playwright-lib's sendMessage reads the composer with inputValue(), which fails on the rich-text editor in newer servers.
         await this.postCreate.sendMessageButton.click();
