@@ -33,7 +33,7 @@ export class GcalCommand {
         // Wait for that, or navigating right away (e.g. reopening the same channel) can restore the
         // command as a draft, with its autocomplete list covering the posts.
         if (response.ok()) {
-            await expect.poll(() => this.postCreate.input.evaluate((e: Element) => (e instanceof HTMLTextAreaElement ? e.value : e.textContent))).toBe('');
+            await expect(this.postCreate.input).toBeEmpty();
         }
         return response;
     }
@@ -42,13 +42,11 @@ export class GcalCommand {
     async send(...args: string[]) {
         await this.postCreate.input.fill([GcalCommand.trigger, ...args].join(' '));
 
-        // A failed command leaves "Unable to execute command." under the composer. Older servers clear it
-        // as soon as the message is edited; the rich-text editor in newer servers keeps it, and the next
-        // send only dismisses it without posting, so dismiss it first.
-        if (await this.commandFailed.isVisible()) {
-            await this.postCreate.sendMessageButton.click();
-            await expect(this.commandFailed).toBeHidden();
-        }
+        // A failed command leaves "Unable to execute command." under the composer until the message is edited.
+        // The rich-text editor in newer servers reports edits after a short debounce, and a send before that
+        // submits the old message, which is skipped while the error is still set. The error clearing shows
+        // the edit has been reported.
+        await expect(this.commandFailed).toBeHidden();
 
         // playwright-lib's sendMessage reads the composer with inputValue(), which fails on the rich-text editor in newer servers.
         await this.postCreate.sendMessageButton.click();
