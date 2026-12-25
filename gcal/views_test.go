@@ -4,7 +4,12 @@
 package gcal
 
 import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"google.golang.org/api/calendar/v3"
@@ -237,4 +242,88 @@ func TestConvertGCalEventToRemoteEvent(t *testing.T) {
 			tc.Check(t, result)
 		})
 	}
+}
+
+type googleAPITestTransport struct {
+	baseURL *url.URL
+}
+
+func (t *googleAPITestTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	req = req.Clone(req.Context())
+	req.URL.Scheme = t.baseURL.Scheme
+	req.URL.Host = t.baseURL.Host
+	return http.DefaultTransport.RoundTrip(req)
+}
+
+func TestGetDefaultCalendarViewPreservesDeclinedEventsForSidebar(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/calendar/v3/calendars/primary/events" {
+			http.NotFound(w, r)
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{
+			"items": [
+				{
+					"id": "accepted-event",
+					"iCalUID": "accepted-event@google.com",
+					"summary": "Accepted event",
+					"status": "confirmed",
+					"start": {"dateTime": "2026-01-05T09:00:00Z"},
+					"end": {"dateTime": "2026-01-05T10:00:00Z"},
+					"organizer": {"email": "organizer@example.com"},
+					"attendees": [{"email": "user@example.com", "self": true, "responseStatus": "accepted"}]
+				},
+				{
+					"id": "tentative-event",
+					"iCalUID": "tentative-event@google.com",
+					"summary": "Tentative event",
+					"status": "confirmed",
+					"start": {"dateTime": "2026-01-05T10:00:00Z"},
+					"end": {"dateTime": "2026-01-05T11:00:00Z"},
+					"organizer": {"email": "organizer@example.com"},
+					"attendees": [{"email": "user@example.com", "self": true, "responseStatus": "tentative"}]
+				},
+				{
+					"id": "unanswered-event",
+					"iCalUID": "unanswered-event@google.com",
+					"summary": "Unanswered event",
+					"status": "confirmed",
+					"start": {"dateTime": "2026-01-05T11:00:00Z"},
+					"end": {"dateTime": "2026-01-05T12:00:00Z"},
+					"organizer": {"email": "organizer@example.com"},
+					"attendees": [{"email": "user@example.com", "self": true, "responseStatus": "needsAction"}]
+				},
+				{
+					"id": "declined-event",
+					"iCalUID": "declined-event@google.com",
+					"summary": "Declined event",
+					"status": "confirmed",
+					"start": {"dateTime": "2026-01-05T12:00:00Z"},
+					"end": {"dateTime": "2026-01-05T13:00:00Z"},
+					"organizer": {"email": "organizer@example.com"},
+					"attendees": [{"email": "user@example.com", "self": true, "responseStatus": "declined"}]
+				}
+			]
+		}`)
+	}))
+	defer server.Close()
+
+	baseURL, err := url.Parse(server.URL)
+	require.NoError(t, err)
+
+	c := &client{
+		httpClient: &http.Client{Transport: &googleAPITestTransport{baseURL: baseURL}},
+	}
+	events, err := c.GetDefaultCalendarView("", time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC), time.Date(2026, 1, 6, 0, 0, 0, 0, time.UTC))
+	require.NoError(t, err)
+
+	subjects := make([]string, 0, len(events))
+	for _, event := range events {
+		subjects = append(subjects, event.Subject)
+	}
+	require.Equal(t, []string{"Accepted event", "Tentative event", "Unanswered event", "Declined event"}, subjects)
+	require.NotNil(t, events[3].ResponseStatus)
+	require.Equal(t, remote.EventResponseStatusDeclined, events[3].ResponseStatus.Response)
 }
