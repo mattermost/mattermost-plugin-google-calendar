@@ -68,16 +68,9 @@ func (c *client) GetDefaultCalendarView(_ string, start, end time.Time) ([]*remo
 
 	events := []*remote.Event{}
 	for _, event := range result.Items {
-		if event.ICalUID == "" {
-			continue
+		if event.ICalUID != "" {
+			events = append(events, convertGCalEventToRemoteEvent(event))
 		}
-
-		remoteEvent := convertGCalEventToRemoteEvent(event)
-		if remoteEvent.ResponseStatus != nil && remoteEvent.ResponseStatus.Response == remote.EventResponseStatusDeclined {
-			continue
-		}
-
-		events = append(events, remoteEvent)
 	}
 
 	return events, nil

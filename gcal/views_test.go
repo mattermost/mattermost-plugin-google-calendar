@@ -255,7 +255,7 @@ func (t *googleAPITestTransport) RoundTrip(req *http.Request) (*http.Response, e
 	return http.DefaultTransport.RoundTrip(req)
 }
 
-func TestGetDefaultCalendarViewExcludesDeclinedEvents(t *testing.T) {
+func TestGetDefaultCalendarViewPreservesDeclinedEventsForSidebar(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/calendar/v3/calendars/primary/events" {
 			http.NotFound(w, r)
@@ -323,5 +323,7 @@ func TestGetDefaultCalendarViewExcludesDeclinedEvents(t *testing.T) {
 	for _, event := range events {
 		subjects = append(subjects, event.Subject)
 	}
-	require.Equal(t, []string{"Accepted event", "Tentative event", "Unanswered event"}, subjects)
+	require.Equal(t, []string{"Accepted event", "Tentative event", "Unanswered event", "Declined event"}, subjects)
+	require.NotNil(t, events[3].ResponseStatus)
+	require.Equal(t, remote.EventResponseStatusDeclined, events[3].ResponseStatus.Response)
 }
